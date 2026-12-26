@@ -197,6 +197,20 @@ fn many_statements(c: &mut Criterion) {
     });
 }
 
+fn long_list_without_spaces(c: &mut Criterion) {
+    let input = format!("select {}a from t", "a,".repeat(5000));
+
+    c.bench_function("long list without spaces", |b| {
+        b.iter(|| {
+            format(
+                black_box(&input),
+                black_box(&QueryParams::None),
+                black_box(&FormatOptions::default()),
+            )
+        })
+    });
+}
+
 criterion_group!(
     benches,
     simple_query,
@@ -207,6 +221,7 @@ criterion_group!(
     issue_633,
     issue_633_2,
     issue_633_3,
-    many_statements
+    many_statements,
+    long_list_without_spaces
 );
 criterion_main!(benches);

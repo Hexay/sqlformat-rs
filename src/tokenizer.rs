@@ -479,25 +479,47 @@ fn get_reserved_word_token<'a>(
         return Err(ParserError::from_input(input));
     }
 
+    let uc_words = get_uc_words(input, 4);
+    let uc_words = uc_words.as_str();
+
     alt((
-        get_top_level_reserved_token(last_reserved_top_level_token),
-        get_newline_after_reserved_token(),
-        get_newline_reserved_token(last_reserved_token),
-        get_join_token(),
-        get_top_level_reserved_token_no_indent,
-        get_plain_reserved_token,
+        get_top_level_reserved_token(uc_words, last_reserved_top_level_token),
+        get_newline_after_reserved_token(uc_words),
+        get_newline_reserved_token(uc_words, last_reserved_token),
+        get_join_token(uc_words),
+        |input: &mut &'a str| get_top_level_reserved_token_no_indent(input, uc_words),
+        |input: &mut &'a str| get_plain_reserved_token(input, uc_words),
     ))
     .parse_next(input)
 }
 
-// We have to be a bit creative here for performance reasons
+/// The next `words` words in uppercase, joined by single spaces. Stops early at the third symbol,
+/// as no reserved word has more than two (`$$`, `NOW()`), so that `a,b,c,...` is not read to its end.
 fn get_uc_words(input: &str, words: usize) -> String {
-    input
-        .split_whitespace()
-        .take(words)
-        .collect::<Vec<&str>>()
-        .join(" ")
-        .to_ascii_uppercase()
+    let mut result = String::with_capacity(32);
+    let mut words_left = words;
+    let mut symbols_left = 3;
+
+    for c in input.trim_start().chars() {
+        if c.is_whitespace() {
+            if !result.ends_with(' ') {
+                words_left -= 1;
+                if words_left == 0 {
+                    break;
+                }
+                result.push(' ');
+            }
+            continue;
+        }
+        result.push(c.to_ascii_uppercase());
+        if !is_word_character(c) {
+            symbols_left -= 1;
+            if symbols_left == 0 {
+                break;
+            }
+        }
+    }
+    result
 }
 
 /// Same result as `input.to_ascii_uppercase().find(word)` for an uppercase `word`,
@@ -516,11 +538,11 @@ fn finalize<'a>(input: &mut &'a str, token: &str) -> &'a str {
 }
 
 fn get_top_level_reserved_token<'a>(
+    uc_words: &str,
     last_reserved_top_level_token: Option<Token<'a>>,
 ) -> impl Parser<&'a str, Token<'a>, ContextError> {
     move |input: &mut &'a str| {
-        let uc_input: String = get_uc_words(input, 4);
-        let mut uc_input = uc_input.as_str();
+        let mut uc_input = uc_words;
 
         // First peek at the first character to determine which group to check
         let first_char = peek(any).parse_next(input)?.to_ascii_uppercase();
@@ -693,10 +715,9 @@ fn get_top_level_reserved_token<'a>(
     }
 }
 
-fn get_join_token<'a>() -> impl Parser<&'a str, Token<'a>, ContextError> {
+fn get_join_token<'a>(uc_words: &str) -> impl Parser<&'a str, Token<'a>, ContextError> {
     move |input: &mut &'a str| {
-        let uc_input: String = get_uc_words(input, 3);
-        let mut uc_input = uc_input.as_str();
+        let mut uc_input = uc_words;
 
         // Standard SQL joins
         let standard_joins = alt((
@@ -757,10 +778,11 @@ fn get_join_token<'a>() -> impl Parser<&'a str, Token<'a>, ContextError> {
     }
 }
 
-fn get_newline_after_reserved_token<'a>() -> impl Parser<&'a str, Token<'a>, ContextError> {
+fn get_newline_after_reserved_token<'a>(
+    uc_words: &str,
+) -> impl Parser<&'a str, Token<'a>, ContextError> {
     move |input: &mut &'a str| {
-        let uc_input: String = get_uc_words(input, 3);
-        let mut uc_input = uc_input.as_str();
+        let mut uc_input = uc_words;
 
         let mut on_conflict = terminated("DO UPDATE SET", end_of_word);
 
@@ -781,11 +803,11 @@ fn get_newline_after_reserved_token<'a>() -> impl Parser<&'a str, Token<'a>, Con
 }
 
 fn get_newline_reserved_token<'a>(
+    uc_words: &str,
     last_reserved_token: Option<Token<'a>>,
 ) -> impl Parser<&'a str, Token<'a>, ContextError> {
     move |input: &mut &'a str| {
-        let uc_input: String = get_uc_words(input, 3);
-        let mut uc_input = uc_input.as_str();
+        let mut uc_input = uc_words;
 
         // We have to break up the alternatives into multiple subsets
         // to avoid exceeding the alt() 21 element limit.
@@ -836,9 +858,11 @@ fn get_newline_reserved_token<'a>(
     }
 }
 
-fn get_top_level_reserved_token_no_indent<'i>(input: &mut &'i str) -> Result<Token<'i>> {
-    let uc_input = get_uc_words(input, 2);
-    let mut uc_input = uc_input.as_str();
+fn get_top_level_reserved_token_no_indent<'i>(
+    input: &mut &'i str,
+    uc_words: &str,
+) -> Result<Token<'i>> {
+    let mut uc_input = uc_words;
 
     let result: Result<&str> = alt((
         terminated("BEGIN", end_of_word),
@@ -864,12 +888,15 @@ fn get_top_level_reserved_token_no_indent<'i>(input: &mut &'i str) -> Result<Tok
         Err(ParserError::from_input(input))
     }
 }
-fn get_plain_reserved_token<'i>(input: &mut &'i str) -> Result<Token<'i>> {
-    alt((get_plain_reserved_two_token, get_plain_reserved_one_token)).parse_next(input)
+fn get_plain_reserved_token<'i>(input: &mut &'i str, uc_words: &str) -> Result<Token<'i>> {
+    alt((
+        |input: &mut &'i str| get_plain_reserved_two_token(input, uc_words),
+        |input: &mut &'i str| get_plain_reserved_one_token(input, uc_words),
+    ))
+    .parse_next(input)
 }
-fn get_plain_reserved_one_token<'i>(input: &mut &'i str) -> Result<Token<'i>> {
-    let uc_input = get_uc_words(input, 1);
-    let mut uc_input = uc_input.as_str();
+fn get_plain_reserved_one_token<'i>(input: &mut &'i str, uc_words: &str) -> Result<Token<'i>> {
+    let mut uc_input = uc_words;
 
     let first_char = peek(any).parse_next(input)?.to_ascii_uppercase();
 
@@ -1324,9 +1351,8 @@ fn get_plain_reserved_one_token<'i>(input: &mut &'i str) -> Result<Token<'i>> {
     }
 }
 
-fn get_plain_reserved_two_token<'i>(input: &mut &'i str) -> Result<Token<'i>> {
-    let uc_input = get_uc_words(input, 2);
-    let mut uc_input = uc_input.as_str();
+fn get_plain_reserved_two_token<'i>(input: &mut &'i str, uc_words: &str) -> Result<Token<'i>> {
+    let mut uc_input = uc_words;
     let result: Result<&str> = alt((
         terminated("CHARACTER SET", end_of_word),
         terminated("DO NOTHING", end_of_word),
@@ -1434,6 +1460,23 @@ mod tests {
 
             assert_eq!(token.kind, expected_kind, "{word}");
         }
+    }
+
+    #[test]
+    fn reads_few_words_ahead() {
+        assert_eq!(
+            get_uc_words("left \n outer\tjoin b on", 3),
+            "LEFT OUTER JOIN"
+        );
+        assert_eq!(get_uc_words("now() + 1", 4), "NOW() +");
+        assert_eq!(get_uc_words("a,b,c,d,e", 4), "A,B,C,");
+    }
+
+    #[test]
+    fn tokenizes_long_list_without_spaces() {
+        // Took minutes when the rest of the list was read for every item.
+        let input = "a,".repeat(200_000);
+        assert_eq!(tokenize_with_default_options(&input).len(), 400_000);
     }
 
     #[test]
